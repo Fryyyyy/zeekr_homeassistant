@@ -21,6 +21,7 @@ from .const import (
     CONF_POLLING_INTERVAL,
     DEFAULT_POLLING_INTERVAL,
     DOMAIN,
+    CAR_FRIDGE_COOL_MIN_TEMP,
     VTM_COOL_MAX_TEMP,
     VTM_COOL_MIN_TEMP,
     VTM_HEAT_MAX_TEMP,
@@ -59,6 +60,42 @@ def _payload(value, types) -> object | None:
     return value if isinstance(value, types) and value else None
 
 
+def normalize_car_fridge_status(value: object) -> dict | None:
+    """Convert a carFridge payload into the refrigeration-box status shape.
+
+    The Zeekr X reports its fridge through ``carFridge`` instead of ``vtm``.
+    Normalising it lets the rest of the integration share one code path; the
+    ``carFridge`` flag marks the backend (no timer, explicit mode, ZAE).
+    """
+    if not isinstance(value, dict):
+        return None
+    fridge_model = value.get("fridgeModel")
+    if not isinstance(fridge_model, dict):
+        return None
+    settings = fridge_model.get("setting")
+    if (
+        not isinstance(settings, list)
+        or not settings
+        or not isinstance(settings[0], dict)
+    ):
+        return None
+    setting = settings[0]
+    return {
+        "activeStatus": value.get("activeStatus"),
+        "currentTemperature": value.get("currentTemperature"),
+        "vtmTsActive": "false",
+        "carFridge": True,
+        "vtmModel": {
+            "setting": [
+                {
+                    "model": setting.get("model", fridge_model.get("model")),
+                    "temp": setting.get("temp"),
+                }
+            ]
+        },
+    }
+
+
 def get_vtm_setting(value: object) -> dict | None:
     """Return a usable refrigeration-box setting, if present."""
     if not isinstance(value, dict):
@@ -80,25 +117,35 @@ def get_vtm_setting(value: object) -> dict | None:
     setting = settings[0]
     if not isinstance(setting, dict):
         return None
+    car_fridge = value.get("carFridge") is True
+    cool_min = CAR_FRIDGE_COOL_MIN_TEMP if car_fridge else VTM_COOL_MIN_TEMP
     try:
         temp_value = setting["temp"]
-        duration_value = setting["duration"]
-        if isinstance(temp_value, bool) or isinstance(duration_value, bool):
+        if isinstance(temp_value, bool):
             return None
         temp = float(temp_value)
-        duration = float(duration_value)
-        if not isfinite(temp) or not isfinite(duration):
+        if not isfinite(temp):
             return None
         if not (
-            VTM_COOL_MIN_TEMP <= temp <= VTM_COOL_MAX_TEMP
+            cool_min <= temp <= VTM_COOL_MAX_TEMP
             or VTM_HEAT_MIN_TEMP <= temp <= VTM_HEAT_MAX_TEMP
         ):
             return None
-        if (
-            not duration.is_integer()
-            or not VTM_MIN_DURATION <= duration <= VTM_MAX_DURATION
-        ):
-            return None
+        if car_fridge:
+            if str(setting.get("model")) not in ("0", "1"):
+                return None
+        else:
+            duration_value = setting["duration"]
+            if isinstance(duration_value, bool):
+                return None
+            duration = float(duration_value)
+            if not isfinite(duration):
+                return None
+            if (
+                not duration.is_integer()
+                or not VTM_MIN_DURATION <= duration <= VTM_MAX_DURATION
+            ):
+                return None
     except (KeyError, TypeError, ValueError):
         return None
     return setting
@@ -109,6 +156,20 @@ def _cacheable_vtm_status(value: object) -> dict | None:
     setting = get_vtm_setting(value)
     if setting is None or not isinstance(value, dict):
         return None
+    if value.get("carFridge") is True:
+        return {
+            "activeStatus": "0",
+            "vtmTsActive": value["vtmTsActive"],
+            "carFridge": True,
+            "vtmModel": {
+                "setting": [
+                    {
+                        "model": setting["model"],
+                        "temp": setting["temp"],
+                    }
+                ]
+            },
+        }
     return {
         "activeStatus": "0",
         "vtmTsActive": value["vtmTsActive"],
@@ -224,6 +285,10 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         self.vtm_locks: dict[str, asyncio.Lock] = {}
         self._vtm_pending: dict[str, dict[str, tuple[str, float]]] = {}
         self._vtm_reconcile_tasks: dict[str, asyncio.Task] = {}
+        # VINs whose fridge is reported via carFridge (Zeekr X) instead of vtm,
+        # and how many times we probed carFridge without a usable answer.
+        self._car_fridge_vins: set[str] = set()
+        self._car_fridge_probe_count: dict[str, int] = {}
         polling_interval = entry.data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
         super().__init__(
             hass,
@@ -255,6 +320,11 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 and (cached := _cacheable_vtm_status(value)) is not None
             }
             self._vtm_support.update(dict.fromkeys(self._vtm_cache, True))
+            self._car_fridge_vins.update(
+                vin
+                for vin, cached in self._vtm_cache.items()
+                if cached.get("carFridge") is True
+            )
         # get_api_version() inspects installed package metadata on disk
         # (importlib.metadata), which performs blocking I/O. Resolve it once
         # here, off the event loop, and cache the result so entities can read
@@ -390,43 +460,61 @@ class ZeekrCoordinator(DataUpdateCoordinator):
                 return None
 
         async def fetch_vtm_status():
+            vin = vehicle.vin
             if (
-                self._vtm_support.get(vehicle.vin) is False
+                self._vtm_support.get(vin) is False
                 or not hasattr(vehicle, "get_vtm_status")
             ):
                 return None
+            car_fridge = vin in self._car_fridge_vins and hasattr(
+                vehicle, "get_car_fridge_status"
+            )
             try:
                 await self.request_stats.async_inc_request()
                 value = await self.hass.async_add_executor_job(
-                    vehicle.get_vtm_status
+                    vehicle.get_car_fridge_status
+                    if car_fridge
+                    else vehicle.get_vtm_status
                 )
             except Exception as e:
-                self._vtm_unusable_count.pop(vehicle.vin, None)
-                _LOGGER.debug("Error fetching VTM status for %s: %s", vehicle.vin, e)
+                self._vtm_unusable_count.pop(vin, None)
+                _LOGGER.debug("Error fetching VTM status for %s: %s", vin, e)
                 return None
 
+            if car_fridge:
+                value = normalize_car_fridge_status(value)
             value = _merge_vtm_off_status(
                 value,
-                self._last_secondary.get(vehicle.vin, {}).get("vtmStatus")
-                or self._vtm_cache.get(vehicle.vin),
+                self._last_secondary.get(vin, {}).get("vtmStatus")
+                or self._vtm_cache.get(vin),
             )
             if _apply_vtm_pending(
-                self._vtm_pending, vehicle.vin, value
+                self._vtm_pending, vin, value
             ) is not None:
-                self._vtm_support[vehicle.vin] = True
-                self._vtm_unusable_count.pop(vehicle.vin, None)
-                self._cache_vtm_status(vehicle.vin, value)
+                self._vtm_support[vin] = True
+                self._vtm_unusable_count.pop(vin, None)
+                self._cache_vtm_status(vin, value)
                 return value
+            if not car_fridge and vin not in self._vtm_support:
+                # No usable VTM data: the Zeekr X reports its fridge here.
+                fallback = await self._async_probe_car_fridge(vehicle)
+                if fallback:
+                    return fallback
+                if fallback is False:
+                    # The probe itself failed (e.g. offline): don't let that
+                    # count towards opting this VIN out of fridge polling.
+                    self._vtm_unusable_count.pop(vin, None)
+                    return None
             if isinstance(value, dict) and value.get("activeStatus") == "0":
-                self._vtm_unusable_count.pop(vehicle.vin, None)
+                self._vtm_unusable_count.pop(vin, None)
                 return None
-            if vehicle.vin not in self._vtm_support:
-                count = self._vtm_unusable_count.get(vehicle.vin, 0) + 1
+            if vin not in self._vtm_support:
+                count = self._vtm_unusable_count.get(vin, 0) + 1
                 if count >= MAX_STALE_UPDATES:
-                    self._vtm_support[vehicle.vin] = False
-                    self._vtm_unusable_count.pop(vehicle.vin, None)
+                    self._vtm_support[vin] = False
+                    self._vtm_unusable_count.pop(vin, None)
                 else:
-                    self._vtm_unusable_count[vehicle.vin] = count
+                    self._vtm_unusable_count[vin] = count
             return None
 
         # Execute parallel tasks
@@ -505,6 +593,42 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             vehicle_data["vtmStatus"] = vtm_status
 
         return vehicle.vin, vehicle_data
+
+    async def _async_probe_car_fridge(self, vehicle) -> dict | bool | None:
+        """Look for a Zeekr X style fridge when /status/vtm has nothing usable.
+
+        Returns the normalised status once a usable carFridge answer is seen,
+        None if the answer was unusable and False if the request failed.
+        Probing stops after MAX_STALE_UPDATES usable-less answers so cars
+        without a fridge cost no extra requests.
+        """
+        vin = vehicle.vin
+        if (
+            not hasattr(vehicle, "get_car_fridge_status")
+            or self._car_fridge_probe_count.get(vin, 0) >= MAX_STALE_UPDATES
+        ):
+            return None
+        try:
+            await self.request_stats.async_inc_request()
+            raw = await self.hass.async_add_executor_job(
+                vehicle.get_car_fridge_status
+            )
+        except Exception as e:
+            _LOGGER.debug("Error fetching car fridge status for %s: %s", vin, e)
+            return False
+
+        value = normalize_car_fridge_status(raw)
+        if _apply_vtm_pending(self._vtm_pending, vin, value) is None:
+            self._car_fridge_probe_count[vin] = (
+                self._car_fridge_probe_count.get(vin, 0) + 1
+            )
+            return None
+        self._car_fridge_vins.add(vin)
+        self._car_fridge_probe_count.pop(vin, None)
+        self._vtm_support[vin] = True
+        self._vtm_unusable_count.pop(vin, None)
+        self._cache_vtm_status(vin, value)
+        return value
 
     def _fresh_or_last_known(self, vin: str, name: str, value: object | None):
         """Return this poll's payload, or the last-known one if it came up empty.
