@@ -46,6 +46,10 @@ _LOGGER = logging.getLogger(__name__)
 # default 5-minute polling interval this is ~15 minutes of carry-forward, after
 # which the entities go unavailable so a sustained outage stays visible.
 MAX_STALE_UPDATES = 3
+# Consecutive failed requests tolerated while still discovering which fridge
+# endpoint a car has. Higher than MAX_STALE_UPDATES so a transient outage does
+# not opt a car out, but a permanent error (e.g. success: false) stops polling.
+MAX_PROBE_FAILURES = 10
 VTM_SETTLE_SECONDS = 30
 VTM_STORAGE_VERSION = 1
 
@@ -289,6 +293,7 @@ class ZeekrCoordinator(DataUpdateCoordinator):
         # and how many times we probed carFridge without a usable answer.
         self._car_fridge_vins: set[str] = set()
         self._car_fridge_probe_count: dict[str, int] = {}
+        self._probe_failures: dict[tuple[str, str], int] = {}
         polling_interval = entry.data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
         super().__init__(
             hass,
@@ -479,7 +484,11 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             except Exception as e:
                 self._vtm_unusable_count.pop(vin, None)
                 _LOGGER.debug("Error fetching VTM status for %s: %s", vin, e)
+                if not car_fridge and vin not in self._vtm_support:
+                    if self._note_probe_failure(vin, "vtm"):
+                        self._vtm_support[vin] = False
                 return None
+            self._probe_failures.pop((vin, "car_fridge" if car_fridge else "vtm"), None)
 
             if car_fridge:
                 value = normalize_car_fridge_status(value)
@@ -594,13 +603,28 @@ class ZeekrCoordinator(DataUpdateCoordinator):
 
         return vehicle.vin, vehicle_data
 
+    def _note_probe_failure(self, vin: str, endpoint: str) -> bool:
+        """Count a consecutive failed request; True once the cap is reached."""
+        key = (vin, endpoint)
+        count = self._probe_failures.get(key, 0) + 1
+        if count >= MAX_PROBE_FAILURES:
+            self._probe_failures.pop(key, None)
+            _LOGGER.debug(
+                "Giving up on %s fridge probe for %s after %d failed requests",
+                endpoint, vin, count,
+            )
+            return True
+        self._probe_failures[key] = count
+        return False
+
     async def _async_probe_car_fridge(self, vehicle) -> dict | bool | None:
         """Look for a Zeekr X style fridge when /status/vtm has nothing usable.
 
         Returns the normalised status once a usable carFridge answer is seen,
         None if the answer was unusable and False if the request failed.
-        Probing stops after MAX_STALE_UPDATES usable-less answers so cars
-        without a fridge cost no extra requests.
+        Probing stops after MAX_STALE_UPDATES usable-less answers, or
+        MAX_PROBE_FAILURES consecutive failed requests, so cars without a
+        fridge cost no extra requests.
         """
         vin = vehicle.vin
         if (
@@ -615,7 +639,11 @@ class ZeekrCoordinator(DataUpdateCoordinator):
             )
         except Exception as e:
             _LOGGER.debug("Error fetching car fridge status for %s: %s", vin, e)
+            if self._note_probe_failure(vin, "car_fridge"):
+                # Permanent-looking error (e.g. success: false): stop probing.
+                self._car_fridge_probe_count[vin] = MAX_STALE_UPDATES
             return False
+        self._probe_failures.pop((vin, "car_fridge"), None)
 
         value = normalize_car_fridge_status(raw)
         if _apply_vtm_pending(self._vtm_pending, vin, value) is None:

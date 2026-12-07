@@ -13,6 +13,7 @@ from custom_components.zeekr_ev.const import (
     VTM_COOL_MAX_TEMP,
 )
 from custom_components.zeekr_ev.coordinator import (
+    MAX_PROBE_FAILURES,
     _cacheable_vtm_status,
     _merge_vtm_off_status,
     get_vtm_setting,
@@ -217,6 +218,64 @@ async def test_car_fridge_probe_error_is_retried_not_counted():
         _, data = await coordinator._async_update_vehicle(vehicle)
 
         assert data["vtmStatus"]["carFridge"] is True
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_car_fridge_permanent_errors_stop_probing():
+    """success: false on every call must not make us probe forever."""
+    vehicle = _vehicle_with_journey_log()
+    vehicle.get_vtm_status = MagicMock(return_value=_empty_vtm("0"))
+    vehicle.get_car_fridge_status = MagicMock(side_effect=RuntimeError("failed"))
+    coordinator = _coordinator_with_vehicle(vehicle)
+
+    try:
+        for _ in range(25):
+            await coordinator._async_update_vehicle(vehicle)
+
+        assert vehicle.get_car_fridge_status.call_count == MAX_PROBE_FAILURES
+        assert "VIN1" not in coordinator._car_fridge_vins
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_car_fridge_failure_count_resets_on_success():
+    vehicle = _vehicle_with_journey_log()
+    vehicle.get_vtm_status = MagicMock(return_value=_empty_vtm("0"))
+    answers = ([RuntimeError("x")] * (MAX_PROBE_FAILURES - 1) + [{}]) * 2
+    vehicle.get_car_fridge_status = MagicMock(
+        side_effect=answers + [_car_fridge_raw()]
+    )
+    coordinator = _coordinator_with_vehicle(vehicle)
+
+    try:
+        for _ in range(len(answers)):
+            await coordinator._async_update_vehicle(vehicle)
+        _, data = await coordinator._async_update_vehicle(vehicle)
+
+        assert data["vtmStatus"]["carFridge"] is True
+    finally:
+        if coordinator._unsub_reset:
+            coordinator._unsub_reset()
+
+
+@pytest.mark.asyncio
+async def test_vtm_permanent_errors_stop_polling_during_discovery():
+    vehicle = _vehicle_with_journey_log()
+    vehicle.get_vtm_status = MagicMock(side_effect=RuntimeError("failed"))
+    vehicle.get_car_fridge_status = MagicMock()
+    coordinator = _coordinator_with_vehicle(vehicle)
+
+    try:
+        for _ in range(25):
+            await coordinator._async_update_vehicle(vehicle)
+
+        assert vehicle.get_vtm_status.call_count == MAX_PROBE_FAILURES
+        assert coordinator._vtm_support["VIN1"] is False
     finally:
         if coordinator._unsub_reset:
             coordinator._unsub_reset()
