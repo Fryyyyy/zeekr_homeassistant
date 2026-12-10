@@ -1,8 +1,12 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.zeekr_ev import async_migrate_entry, async_setup_entry
+from custom_components.zeekr_ev import (
+    async_migrate_entry,
+    async_reload_entry,
+    async_setup_entry,
+)
 from custom_components.zeekr_ev.const import DOMAIN
 
 
@@ -63,3 +67,10 @@ async def test_migrate_front_hood_to_cover(hass):
     hass.config_entries.async_update_entry.assert_called_once_with(
         entry, minor_version=2
     )
+
+
+@pytest.mark.asyncio
+async def test_reload_entry_uses_config_entries_reload(hass):
+    hass.config_entries.async_reload = AsyncMock()
+    await async_reload_entry(hass, DummyEntry())
+    hass.config_entries.async_reload.assert_awaited_once_with("entry1")
