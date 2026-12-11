@@ -195,7 +195,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # Register services (only once)
     await async_setup_services(hass)
 
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     return True
 
 
@@ -283,9 +282,3 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.debug("Unregistered service: %s.%s", DOMAIN, SERVICE_GET_TRIP_TRACKPOINTS)
 
     return unloaded
-
-
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload config entry."""
-    await async_unload_entry(hass, entry)
-    await async_setup_entry(hass, entry)

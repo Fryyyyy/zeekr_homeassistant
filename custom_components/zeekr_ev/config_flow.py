@@ -365,14 +365,14 @@ class ZeekrEVAPIOptionsFlowHandler(config_entries.OptionsFlow):
                         self.hass.config_entries.async_update_entry(
                             self._config_entry, data=user_input
                         )
-                        await self.hass.config_entries.async_reload(self._config_entry.entry_id)
+                        self.hass.config_entries.async_schedule_reload(self._config_entry.entry_id)
                         return self.async_abort(reason="reconfigure_successful")
                 else:
                     # Update config entry data with new values
                     self.hass.config_entries.async_update_entry(
                         self._config_entry, data=user_input
                     )
-                    await self.hass.config_entries.async_reload(self._config_entry.entry_id)
+                    self.hass.config_entries.async_schedule_reload(self._config_entry.entry_id)
                     return self.async_abort(reason="reconfigure_successful")
 
         # Merge existing data

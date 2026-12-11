@@ -264,3 +264,40 @@ async def test_client_initialization_failure(hass, monkeypatch, caplog):
     assert "stage=client_initialization" in caplog.text
     assert "exception_type=ImportError" in caplog.text
     assert "private-local-path" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("state", ["LOADED", "NOT_LOADED", "SETUP_ERROR"])
+async def test_options_save_schedules_one_reload(hass, monkeypatch, changed, state):
+    """Saving options updates the entry and schedules a single reload in any state."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from homeassistant.config_entries import ConfigEntryState
+
+    data = {
+        "username": "user",
+        "password": "pass",
+        CONF_HMAC_ACCESS_KEY: "A" * 32,
+        CONF_HMAC_SECRET_KEY: "A" * 32,
+        CONF_PASSWORD_PUBLIC_KEY: "A" * 200,
+        CONF_PROD_SECRET: "A" * 32,
+        CONF_VIN_KEY: "A" * 16,
+        CONF_VIN_IV: "A" * 16,
+    }
+    entry = SimpleNamespace(entry_id="entry1", data=data, state=ConfigEntryState[state])
+    hass.config_entries = MagicMock()
+    flow = config_flow.ZeekrEVAPIOptionsFlowHandler(entry)
+    flow.hass = hass
+    test_credentials = AsyncMock(return_value=True)
+    monkeypatch.setattr(flow, "_test_credentials", test_credentials)
+
+    user_input = {**data, "password": "new-pass" if changed else "pass"}
+    result = await flow.async_step_user(dict(user_input))
+
+    assert result["reason"] == "reconfigure_successful"
+    assert test_credentials.called == changed
+    hass.config_entries.async_update_entry.assert_called_once_with(entry, data=user_input)
+    hass.config_entries.async_schedule_reload.assert_called_once_with("entry1")
+    hass.config_entries.async_reload.assert_not_called()
