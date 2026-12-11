@@ -1,6 +1,7 @@
 """Tests for the carFridge (Zeekr X, serviceId ZAE) refrigeration box."""
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -68,11 +69,17 @@ def test_normalize_car_fridge_status():
     assert get_vtm_setting(status) == {"model": "0", "temp": "40"}
 
 
-@pytest.mark.parametrize(
-    "value",
-    [None, [], {}, {"fridgeModel": None}, {"fridgeModel": {"setting": []}}],
-)
-def test_normalize_car_fridge_status_rejects_unusable(value):
+UNUSABLE_CAR_FRIDGE_VALUES: list[Any] = [
+    None,
+    [],
+    {},
+    {"fridgeModel": None},
+    {"fridgeModel": {"setting": []}},
+]
+
+
+@pytest.mark.parametrize("value", UNUSABLE_CAR_FRIDGE_VALUES)
+def test_normalize_car_fridge_status_rejects_unusable(value: Any):
     assert normalize_car_fridge_status(value) is None
 
 
