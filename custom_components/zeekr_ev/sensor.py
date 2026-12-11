@@ -67,8 +67,12 @@ def get_tire_position_label(api_position: str, drive_side: str) -> str:
     """
     Map API tire position to display label based on vehicle drive side.
 
-    For RHD vehicles, only the rear tires are swapped (DriverRear <-> PassengerRear).
-    Front tires remain as-is because the driver is on the right side.
+    The Zeekr API hard-codes tire positions from an LHD perspective
+    (Driver = front left, Passenger = front right) regardless of the
+    vehicle's actual drive side. This was confirmed empirically on RHD
+    vehicles by comparing the app's tyre diagram against the API values
+    (see issue #64). For RHD vehicles all four positions swap:
+    Driver <-> Passenger and DriverRear <-> PassengerRear.
 
     Args:
         api_position: The position from the API (Driver, Passenger, DriverRear, PassengerRear)
@@ -78,8 +82,10 @@ def get_tire_position_label(api_position: str, drive_side: str) -> str:
         The display label for the tire position
     """
     if drive_side == DRIVE_SIDE_RHD:
-        # For RHD vehicles, only swap rear tires
+        # API labels are LHD-perspective: swap all four positions
         rhd_mapping = {
+            "Driver": "Passenger",
+            "Passenger": "Driver",
             "DriverRear": "PassengerRear",
             "PassengerRear": "DriverRear",
         }

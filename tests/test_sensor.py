@@ -7,6 +7,7 @@ from custom_components.zeekr_ev.sensor import (
     ZeekrJourneyLogSensor,
     _latest_journey_trip,
     _journey_last_duration,
+    get_tire_position_label,
 )
 import json
 
@@ -522,3 +523,22 @@ async def test_should_create_12v_battery_voltage_sensor_when_status_reports_it(
     sensor = next(e for e in added if getattr(e, "key", None) == "aux_battery_voltage")
     assert sensor.native_value == 13.075
     assert sensor.native_unit_of_measurement == "V"
+
+
+def test_tire_position_label_lhd_identity():
+    """LHD: API positions are used as-is."""
+    for pos in ["Driver", "Passenger", "DriverRear", "PassengerRear"]:
+        assert get_tire_position_label(pos, "lhd") == pos
+
+
+def test_tire_position_label_rhd_swaps_fronts():
+    """RHD: the API hard-codes LHD-perspective labels (issue #64), so all
+    four positions map to the opposite side — fronts included."""
+    expected = {
+        "Driver": "Passenger",
+        "Passenger": "Driver",
+        "DriverRear": "PassengerRear",
+        "PassengerRear": "DriverRear",
+    }
+    for pos, exp in expected.items():
+        assert get_tire_position_label(pos, "rhd") == exp
