@@ -21,6 +21,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     DOMAIN,
+    CAR_FRIDGE_COOL_MIN_TEMP,
     VTM_COOL_DEFAULT_TEMP,
     VTM_COOL_MAX_TEMP,
     VTM_COOL_MIN_TEMP,
@@ -285,21 +286,30 @@ class ZeekrRefrigerationBoxClimate(
             return HVACMode.OFF
         return (
             HVACMode.HEAT
-            if float(setting["temp"]) >= VTM_HEAT_MIN_TEMP
+            if self._is_heating(status, setting)
             else HVACMode.COOL
         )
 
+    def _cool_min_temp(self) -> float:
+        """Return the lowest cooling target for this box."""
+        return (
+            CAR_FRIDGE_COOL_MIN_TEMP
+            if self._is_car_fridge()
+            else VTM_COOL_MIN_TEMP
+        )
+
     def _temperature_range(self) -> tuple[float, float]:
-        """Return target bounds for the current implicit mode."""
-        _, setting = self._vtm_state()
+        """Return target bounds for the current mode."""
+        status, setting = self._vtm_state()
         heating = (
-            setting is not None
-            and float(setting["temp"]) >= VTM_HEAT_MIN_TEMP
+            status is not None
+            and setting is not None
+            and self._is_heating(status, setting)
         )
         return (
             (VTM_HEAT_MIN_TEMP, VTM_HEAT_MAX_TEMP)
             if heating
-            else (VTM_COOL_MIN_TEMP, VTM_COOL_MAX_TEMP)
+            else (self._cool_min_temp(), VTM_COOL_MAX_TEMP)
         )
 
     @property
@@ -324,7 +334,7 @@ class ZeekrRefrigerationBoxClimate(
 
         if hvac_mode == HVACMode.COOL:
             temp_mode = (
-                VTM_COOL_MIN_TEMP,
+                self._cool_min_temp(),
                 VTM_COOL_MAX_TEMP,
                 VTM_COOL_DEFAULT_TEMP,
             )

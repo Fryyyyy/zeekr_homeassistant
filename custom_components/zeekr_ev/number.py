@@ -137,6 +137,7 @@ async def async_setup_entry(
         async_add_entities,
         entities,
         ZeekrRefrigerationBoxDurationNumber,
+        requires_duration=True,
     )
 
     async_add_entities(entities)
