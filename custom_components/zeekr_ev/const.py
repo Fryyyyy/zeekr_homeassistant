@@ -80,6 +80,12 @@ VTM_HEAT_DEFAULT_TEMP = 50
 VTM_MIN_DURATION = 60
 VTM_MAX_DURATION = 1440
 
+# Zeekr X "carFridge" backend (serviceId ZAE). Same heating range as VTM, a
+# different cooling floor, no run-timer, and a slower start from off.
+CAR_FRIDGE_COOL_MIN_TEMP = -6
+CAR_FRIDGE_SETTLE_SECONDS = 90
+CAR_FRIDGE_RECHECK_DELAYS = (15, 20)
+
 # Country code to (country_name, region) mapping
 COUNTRY_CODE_MAPPING = {
     "AD": ("Andorra", "EU"),
